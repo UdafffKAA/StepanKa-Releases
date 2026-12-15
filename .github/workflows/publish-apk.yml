@@ -1,4 +1,17 @@
 
+name: Publish StepanKA APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
       - name: Find latest APK artifact
         id: build
         env:
@@ -28,4 +41,73 @@
           fi
 
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "Selected successful build: $RUN_ID"
+          echo "Selected build: $RUN_ID"
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Stepanka-APK
+          repository: UdafffKAA/StepanKa
+          run-id: ${{ steps.build.outputs.run_id }}
+          github-token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: ./apk
+
+      - name: Extract APK version
+        id: version
+        run: |
+          set -euo pipefail
+
+          APK=$(find ./apk -type f -iname '*.apk' | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "APK not found!"
+            exit 1
+          fi
+
+          AAPT=$(find "$ANDROID_HOME/build-tools" \
+            -name aapt -type f | sort -V | tail -n 1)
+
+          if [ -z "$AAPT" ]; then
+            echo "aapt not found!"
+            exit 1
+          fi
+
+          BADGING=$("$AAPT" dump badging "$APK")
+
+          VERSION=$(echo "$BADGING" | sed -n \
+            "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+
+          CODE=$(echo "$BADGING" | sed -n \
+            "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+
+          if [ -z "$VERSION" ] || [ -z "$CODE" ]; then
+            echo "Could not extract APK version!"
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare APK
+        run: |
+          cp "${{ steps.version.outputs.apk }}" \
+            "StepanKA-${{ steps.version.outputs.version }}.apk"
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          CODE: ${{ steps.version.outputs.code }}
+        run: |
+          TAG="v$VERSION"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists!"
+            exit 1
+          fi
+
+          gh release create "$TAG" \
+            "StepanKA-$VERSION.apk" \
+            --title "StepanKA $VERSION" \
+            --notes "StepanKA version $VERSION (versionCode: $CODE)"
