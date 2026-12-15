@@ -17,7 +17,6 @@ jobs:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
         run: |
           set -euo pipefail
-
           gh api repos/UdafffKAA/StepanKa \
             --jq '"Repository: " + .full_name'
 
@@ -28,22 +27,22 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Available APK artifacts:"
+          echo "Searching APK artifacts..."
 
           gh api --paginate \
             "repos/UdafffKAA/StepanKa/actions/artifacts?per_page=100" \
-            --jq '.artifacts[] |
-              [.name, (.expired | tostring),
-               (.workflow_run.id // "no-run-id"),
-               .created_at] | @tsv'
+            --jq '[.artifacts[]
+              | select(.name == "Stepanka-APK")
+              | select(.expired == false)]
+              | max_by(.created_at)
+              | {name, created_at, run_id: .workflow_run.id}'
 
           RUN_ID=$(gh api --paginate \
             "repos/UdafffKAA/StepanKa/actions/artifacts?per_page=100" \
             --jq '[.artifacts[]
               | select(.name == "Stepanka-APK")
               | select(.expired == false)]
-              | sort_by(.created_at)
-              | last
+              | max_by(.created_at)
               | .workflow_run.id')
 
           if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
@@ -51,10 +50,10 @@ jobs:
             exit 1
           fi
 
+          echo "Selected Run ID: $RUN_ID"
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "Selected build: $RUN_ID"
 
-      - name: Verify build
+      - name: Verify successful build
         env:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
         run: |
@@ -71,9 +70,9 @@ jobs:
             exit 1
           fi
 
-          echo "Build verified successfully."
+          echo "Build verified!"
 
-      - name: Download APK artifact
+      - name: Download APK
         uses: actions/download-artifact@v4
         with:
           name: Stepanka-APK
@@ -111,7 +110,7 @@ jobs:
             "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
 
           if [ -z "$VERSION" ] || [ -z "$CODE" ]; then
-            echo "Could not extract APK version!"
+            echo "Cannot extract APK version!"
             exit 1
           fi
 
@@ -119,8 +118,8 @@ jobs:
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
 
-          echo "APK version: $VERSION"
-          echo "Version code: $CODE"
+          echo "Version: $VERSION"
+          echo "VersionCode: $CODE"
 
       - name: Prepare APK
         env:
@@ -149,4 +148,4 @@ jobs:
             --title "StepanKA $VERSION" \
             --notes "StepanKA version $VERSION (versionCode: $CODE)"
 
-          echo "StepanKA successfully published!"
+          echo "StepanKA published successfully!"
