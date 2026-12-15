@@ -12,19 +12,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Проверяем доступ к приватному репозиторию
       - name: Check source repository access
         env:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
         run: |
           set -euo pipefail
 
-          echo "Checking repository access..."
-
           gh api repos/UdafffKAA/StepanKa \
             --jq '"Repository: " + .full_name'
 
-      # 2. Получаем список всех APK Artifacts
       - name: Find latest APK artifact
         id: build
         env:
@@ -32,34 +28,32 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Available artifacts:"
+          echo "Available APK artifacts:"
 
           gh api --paginate \
             "repos/UdafffKAA/StepanKa/actions/artifacts?per_page=100" \
             --jq '.artifacts[] |
               [.name, (.expired | tostring),
                (.workflow_run.id // "no-run-id"),
-               .created_at] | @tsv' \
-            | tee artifacts.txt
+               .created_at] | @tsv'
 
           RUN_ID=$(gh api --paginate \
             "repos/UdafffKAA/StepanKa/actions/artifacts?per_page=100" \
-            --jq '.artifacts[]
+            --jq '[.artifacts[]
               | select(.name == "Stepanka-APK")
-              | select(.expired == false)
-              | .workflow_run.id' \
-            | head -n 1)
+              | select(.expired == false)]
+              | sort_by(.created_at)
+              | last
+              | .workflow_run.id')
 
           if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
             echo "APK artifact not found!"
-            echo "Check the artifact list above."
             exit 1
           fi
 
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
           echo "Selected build: $RUN_ID"
 
-      # 3. Проверяем успешность сборки
       - name: Verify build
         env:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
@@ -79,7 +73,6 @@ jobs:
 
           echo "Build verified successfully."
 
-      # 4. Скачиваем APK
       - name: Download APK artifact
         uses: actions/download-artifact@v4
         with:
@@ -89,13 +82,12 @@ jobs:
           github-token: ${{ secrets.SOURCE_REPO_TOKEN }}
           path: ./apk
 
-      # 5. Проверяем APK
       - name: Extract APK version
         id: version
         run: |
           set -euo pipefail
 
-          APK=$(find ./apk -type f -iname '*.apk' | head -n 1)
+          APK=$(find ./apk -type f -iname '*.apk' -print -quit)
 
           if [ -z "$APK" ]; then
             echo "APK file not found!"
@@ -130,7 +122,6 @@ jobs:
           echo "APK version: $VERSION"
           echo "Version code: $CODE"
 
-      # 6. Подготавливаем файл
       - name: Prepare APK
         env:
           APK: ${{ steps.version.outputs.apk }}
@@ -138,7 +129,6 @@ jobs:
         run: |
           cp "$APK" "StepanKA-$VERSION.apk"
 
-      # 7. Публикуем Release
       - name: Publish Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
