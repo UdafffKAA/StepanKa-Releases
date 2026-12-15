@@ -12,6 +12,19 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Проверяем доступ к приватному репозиторию
+      - name: Check source repository access
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          echo "Checking repository access..."
+
+          gh api repos/UdafffKAA/StepanKa \
+            --jq '"Repository: " + .full_name'
+
+      # 2. Получаем список всех APK Artifacts
       - name: Find latest APK artifact
         id: build
         env:
@@ -19,30 +32,54 @@ jobs:
         run: |
           set -euo pipefail
 
-          RUN_ID=$(gh api \
+          echo "Available artifacts:"
+
+          gh api --paginate \
             "repos/UdafffKAA/StepanKa/actions/artifacts?per_page=100" \
-            --jq '[.artifacts[]
+            --jq '.artifacts[] |
+              [.name, (.expired | tostring),
+               (.workflow_run.id // "no-run-id"),
+               .created_at] | @tsv' \
+            | tee artifacts.txt
+
+          RUN_ID=$(gh api --paginate \
+            "repos/UdafffKAA/StepanKa/actions/artifacts?per_page=100" \
+            --jq '.artifacts[]
               | select(.name == "Stepanka-APK")
-              | select(.expired == false)]
-              | sort_by(.created_at) | last | .workflow_run.id')
+              | select(.expired == false)
+              | .workflow_run.id' \
+            | head -n 1)
 
           if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
             echo "APK artifact not found!"
-            exit 1
-          fi
-
-          CONCLUSION=$(gh api \
-            "repos/UdafffKAA/StepanKa/actions/runs/$RUN_ID" \
-            --jq '.conclusion')
-
-          if [ "$CONCLUSION" != "success" ]; then
-            echo "Latest APK build was not successful!"
+            echo "Check the artifact list above."
             exit 1
           fi
 
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
           echo "Selected build: $RUN_ID"
 
+      # 3. Проверяем успешность сборки
+      - name: Verify build
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          RUN_ID="${{ steps.build.outputs.run_id }}"
+
+          CONCLUSION=$(gh api \
+            "repos/UdafffKAA/StepanKa/actions/runs/$RUN_ID" \
+            --jq '.conclusion')
+
+          if [ "$CONCLUSION" != "success" ]; then
+            echo "Build was not successful!"
+            exit 1
+          fi
+
+          echo "Build verified successfully."
+
+      # 4. Скачиваем APK
       - name: Download APK artifact
         uses: actions/download-artifact@v4
         with:
@@ -52,6 +89,7 @@ jobs:
           github-token: ${{ secrets.SOURCE_REPO_TOKEN }}
           path: ./apk
 
+      # 5. Проверяем APK
       - name: Extract APK version
         id: version
         run: |
@@ -60,7 +98,7 @@ jobs:
           APK=$(find ./apk -type f -iname '*.apk' | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "APK not found!"
+            echo "APK file not found!"
             exit 1
           fi
 
@@ -89,17 +127,26 @@ jobs:
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare APK
-        run: |
-          cp "${{ steps.version.outputs.apk }}" \
-            "StepanKA-${{ steps.version.outputs.version }}.apk"
+          echo "APK version: $VERSION"
+          echo "Version code: $CODE"
 
+      # 6. Подготавливаем файл
+      - name: Prepare APK
+        env:
+          APK: ${{ steps.version.outputs.apk }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cp "$APK" "StepanKA-$VERSION.apk"
+
+      # 7. Публикуем Release
       - name: Publish Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
           CODE: ${{ steps.version.outputs.code }}
         run: |
+          set -euo pipefail
+
           TAG="v$VERSION"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -111,3 +158,5 @@ jobs:
             "StepanKA-$VERSION.apk" \
             --title "StepanKA $VERSION" \
             --notes "StepanKA version $VERSION (versionCode: $CODE)"
+
+          echo "StepanKA successfully published!"
