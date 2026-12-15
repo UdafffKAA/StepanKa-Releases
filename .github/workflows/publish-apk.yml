@@ -1,0 +1,50 @@
+
+name: Publish StepanKA APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Build Run ID from private repository"
+        required: true
+        type: string
+      version:
+        description: "Release version (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Stepanka-APK
+          repository: UdafffKAA/StepanKa
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: ./apk
+
+      - name: Prepare APK
+        run: |
+          APK=$(find ./apk -type f -iname '*.apk' | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "APK not found!"
+            exit 1
+          fi
+          cp "$APK" ./StepanKA.apk
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            ./StepanKA.apk \
+            --title "StepanKA $VERSION" \
+            --generate-notes
