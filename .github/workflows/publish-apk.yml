@@ -3,11 +3,6 @@ name: Publish StepanKA APK
 
 on:
   workflow_dispatch:
-    inputs:
-      run_id:
-        description: "Build Run ID from private repository"
-        required: true
-        type: string
 
 permissions:
   contents: write
@@ -17,12 +12,32 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Find latest successful build
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          RUN_ID=$(gh api \
+            "repos/UdafffKAA/StepanKa/actions/runs?per_page=100" \
+            --jq '[.workflow_runs[]
+              | select(.name == "Build StepanKa debug APK")
+              | select(.conclusion == "success")]
+              | sort_by(.created_at) | last | .id')
+
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "Successful build not found!"
+            exit 1
+          fi
+
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Selected build: $RUN_ID"
+
       - name: Download APK artifact
         uses: actions/download-artifact@v4
         with:
           name: Stepanka-APK
           repository: UdafffKAA/StepanKa
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ steps.build.outputs.run_id }}
           github-token: ${{ secrets.SOURCE_REPO_TOKEN }}
           path: ./apk
 
@@ -60,9 +75,6 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
-
-          echo "APK version: $VERSION"
-          echo "Version code: $CODE"
 
       - name: Prepare APK
         run: |
