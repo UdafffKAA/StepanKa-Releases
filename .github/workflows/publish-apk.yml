@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Find latest APK artifact
       - name: Find latest APK artifact
         id: build
         env:
@@ -19,40 +20,50 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Reading artifacts from UdafffKAA/StepanKa..."
+          echo "Searching for Step anKa APK..."
 
-          gh api \
-            "repos/UdafffKAA/StepanKa" \
-            --jq '"Repository access OK: " + .full_name'
+          RESPONSE=$(gh api \
+            "repos/UdafffKAA/StepanKa/actions/artifacts?per_page=100")
 
-          gh api \
-            "repos/UdafffKAA/StepanKa/actions/artifacts?per_page=100" \
-            > artifacts.json
+          echo "Available APK artifacts:"
 
-          echo "Available artifacts:"
-          jq -r '.artifacts[] | "Name: [\(.name)] | Run: \(.workflow_run.id) | Expired: \(.expired)"' artifacts.json
+          echo "$RESPONSE" | jq -r '
+            .artifacts[]
+            | [.name, .created_at, .id, .workflow_run.id, .expired]
+            | @tsv
+          '
 
-          RUN_ID=$(jq -r '
-            [
-              .artifacts[]
-              | select(
-                  (.name | ascii_downcase | gsub("[[:space:]]"; ""))
-                  == "stepanka-apk"
-                )
-              | select(.expired == false)
-            ]
-            | sort_by(.created_at)
-            | if length > 0 then .[-1].workflow_run.id else empty end
-          ' artifacts.json)
+          ARTIFACT_ID=$(echo "$RESPONSE" | jq -r '
+            [.artifacts[]
+              | select(.name == "StepanKa-APK")
+              | select(.expired == false)]
+            | if length > 0
+              then max_by(.created_at).id
+              else empty
+              end
+          ')
 
-          if [ -z "$RUN_ID" ]; then
-            echo "ERROR: Stepanka-APK artifact not found."
+          RUN_ID=$(echo "$RESPONSE" | jq -r --argjson id "${ARTIFACT_ID:-0}" '
+            [.artifacts[]
+              | select(.id == $id)]
+            | if length > 0
+              then .[0].workflow_run.id
+              else empty
+              end
+          ')
+
+          if [ -z "$ARTIFACT_ID" ] || [ -z "$RUN_ID" ]; then
+            echo "APK artifact not found!"
             exit 1
           fi
 
+          echo "Selected artifact: $ARTIFACT_ID"
           echo "Selected build: $RUN_ID"
+
+          echo "artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
 
+      # 2. Verify successful build
       - name: Verify successful build
         env:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
@@ -66,42 +77,68 @@ jobs:
             --jq '.conclusion')
 
           if [ "$CONCLUSION" != "success" ]; then
-            echo "Build is not successful: $CONCLUSION"
+            echo "Build was not successful!"
             exit 1
           fi
 
-          echo "Build verified."
+          echo "Build verified!"
 
-      - name: Download APK
-        uses: actions/download-artifact@v4
-        with:
-          name: Stepanka-APK
-          repository: UdafffKAA/StepanKa
-          run-id: ${{ steps.build.outputs.run_id }}
-          github-token: ${{ secrets.SOURCE_REPO_TOKEN }}
-          path: ./apk
-
-      - name: Install Android build tools
+      # 3. Download artifact using GitHub API
+      - name: Download APK archive
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+          ARTIFACT_ID: ${{ steps.build.outputs.artifact_id }}
         run: |
           set -euo pipefail
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" \
-            "build-tools;35.0.0"
 
-      - name: Extract APK version
-        id: version
+          curl -fLsS \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/UdafffKAA/StepanKa/actions/artifacts/$ARTIFACT_ID/zip" \
+            -o artifact.zip
+
+          mkdir -p apk
+          unzip -q artifact.zip -d apk
+
+          echo "Downloaded files:"
+          find apk -type f
+
+      # 4. Check APK
+      - name: Find APK
+        id: apk
         run: |
           set -euo pipefail
 
           APK=$(find ./apk -type f -iname '*.apk' -print -quit)
 
           if [ -z "$APK" ]; then
-            echo "APK not found!"
+            echo "APK not found inside archive!"
             exit 1
           fi
 
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          AAPT="$SDK/build-tools/35.0.0/aapt"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+
+          echo "Found APK: $APK"
+
+      # 5. Install Android build tools
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0'
+
+      # 6. Extract version from APK
+      - name: Extract APK version
+        id: version
+        run: |
+          set -euo pipefail
+
+          APK="${{ steps.apk.outputs.apk }}"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+
+          if [ ! -f "$AAPT" ]; then
+            echo "aapt not found!"
+            exit 1
+          fi
 
           BADGING=$("$AAPT" dump badging "$APK")
 
@@ -118,18 +155,20 @@ jobs:
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
-          echo "apk=$APK" >> "$GITHUB_OUTPUT"
 
-          echo "Version: $VERSION"
-          echo "VersionCode: $CODE"
+          echo "APK version: $VERSION"
+          echo "Version code: $CODE"
 
+      # 7. Prepare APK
       - name: Prepare APK
         env:
-          APK: ${{ steps.version.outputs.apk }}
+          APK: ${{ steps.apk.outputs.apk }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          set -euo pipefail
           cp "$APK" "StepanKA-$VERSION.apk"
 
+      # 8. Publish public release
       - name: Publish Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -150,4 +189,4 @@ jobs:
             --title "StepanKA $VERSION" \
             --notes "StepanKA version $VERSION (versionCode: $CODE)"
 
-          echo "StepanKA published successfully!"
+          echo "StepanKA successfully published!"
